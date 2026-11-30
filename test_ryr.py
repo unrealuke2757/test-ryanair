@@ -1,14 +1,19 @@
-import json
 import sys
 import traceback
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import requests
 
-HEADERS = {
+ROME_TZ = ZoneInfo("Europe/Rome")
+
+BASE_HEADERS = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "accept": "application/json, text/plain, */*",
     "accept-language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7",
+    "client": "desktop",
+    "client-version": "4.202.0",
     "origin": "https://www.ryanair.com",
-    "referer": "https://www.ryanair.com/",
+    "referer": "https://www.ryanair.com/it/it",
 }
 
 RYR_ROUTES = [
@@ -21,7 +26,22 @@ def log(msg):
     print(msg, flush=True)
 
 
-def check_ryanair_availability(origin, dest, date_out, date_in=""):
+def init_session():
+    s = requests.Session()
+    s.headers.update(BASE_HEADERS)
+    try:
+        r = s.get(
+            "https://www.ryanair.com/it/it",
+            headers={"accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+            timeout=20,
+        )
+        log(f"[INIT] Homepage HTTP {r.status_code} | cookies={list(s.cookies.keys())}")
+    except Exception as e:
+        log(f"[WARN] Init session fallito: {e}")
+    return s
+
+
+def check_ryanair_availability(session, origin, dest, date_out):
     url = "https://www.ryanair.com/api/booking/v4/it-it/availability"
     params = {
         "ADT": 1,
@@ -31,7 +51,7 @@ def check_ryanair_availability(origin, dest, date_out, date_in=""):
         "Origin": origin,
         "Destination": dest,
         "DateOut": date_out,
-        "DateIn": date_in,
+        "DateIn": "",
         "FlexDaysBeforeOut": 0,
         "FlexDaysOut": 0,
         "FlexDaysBeforeIn": 0,
@@ -39,7 +59,7 @@ def check_ryanair_availability(origin, dest, date_out, date_in=""):
         "RoundTrip": "false",
         "ToUs": "AGREED",
     }
-    r = requests.get(url, headers=HEADERS, params=params, timeout=20)
+    r = session.get(url, params=params, timeout=20)
     log(f"[AVAIL] {origin}->{dest} {date_out} | HTTP {r.status_code}")
     if r.status_code != 200:
         log(f"[BODY] {r.text[:300]}")
@@ -52,8 +72,7 @@ def parse_flights(data):
     if not isinstance(data, dict):
         return flights
 
-    trips = data.get("trips") or []
-    for trip in trips:
+    for trip in data.get("trips") or []:
         for date_item in trip.get("dates") or []:
             for fl in date_item.get("flights") or []:
                 flights.append({
@@ -61,18 +80,19 @@ def parse_flights(data):
                     "time": fl.get("time"),
                     "faresLeft": fl.get("faresLeft"),
                     "infantsLeft": fl.get("infantsLeft"),
-                    "regularFare": (fl.get("regularFare") or {}).get("fares"),
                 })
     return flights
 
 
 def main():
-    log("[START] Test disponibilita Ryanair QSR...")
-    target_date = "2026-12-01"
+    today_str = datetime.now(ROME_TZ).strftime("%Y-%m-%d")
+    log(f"[START] Test disponibilita Ryanair QSR per oggi {today_str}...")
+    session = init_session()
+
     for o, d in RYR_ROUTES:
-        data = check_ryanair_availability(o, d, target_date)
+        data = check_ryanair_availability(session, o, d, today_str)
         flights = parse_flights(data)
-        log(f"[OK] {o}->{d} {target_date}: trovati {len(flights)} voli")
+        log(f"[OK] {o}->{d} {today_str}: trovati {len(flights)} voli")
         for f in flights:
             log(f"  - Volo {f['flightNumber']} | {f['time']} | faresLeft={f['faresLeft']}")
 
